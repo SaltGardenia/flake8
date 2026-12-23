@@ -1,6 +1,7 @@
 """Integration tests for the checker submodule."""
 from __future__ import annotations
 
+import argparse
 import importlib.metadata
 from unittest import mock
 
@@ -291,8 +292,42 @@ def test_acquire_when_multiprocessing_pool_can_initialize():
     with mock.patch("multiprocessing.Pool") as pool:
         result = checker._try_initialize_processpool(2, [])
 
-    pool.assert_called_once_with(2, checker._mp_init, initargs=([],))
+    pool.assert_called_once_with(2, checker._mp_init, initargs=([], None))
     assert result is pool.return_value
+
+
+def test_multiprocessing_pool_receives_worker_state():
+    """Verify that picklable state is passed to the workers."""
+    plugins = finder.Checkers([], [], [])
+    options = argparse.Namespace()
+
+    with mock.patch("multiprocessing.Pool") as pool:
+        checker._try_initialize_processpool(2, [], (plugins, options))
+
+    pool.assert_called_once_with(
+        2, checker._mp_init, initargs=([], (plugins, options)),
+    )
+
+
+def test_multiprocessing_pool_drops_unpicklable_state():
+    """Verify that unpicklable state falls back to reparsing argv."""
+    state = (lambda: None, argparse.Namespace())
+
+    with mock.patch("multiprocessing.Pool") as pool:
+        checker._try_initialize_processpool(2, [], state)
+
+    pool.assert_called_once_with(2, checker._mp_init, initargs=([], None))
+
+
+def test_mp_init_uses_passed_state():
+    """Verify that workers use state passed by the parent process."""
+    state = (finder.Checkers([], [], []), argparse.Namespace())
+
+    try:
+        checker._mp_init([], state)
+        assert checker._mp == state
+    finally:
+        checker._mp = None
 
 
 def test_acquire_when_multiprocessing_pool_can_not_initialize():
@@ -310,7 +345,7 @@ def test_acquire_when_multiprocessing_pool_can_not_initialize():
     with mock.patch("multiprocessing.Pool", side_effect=ImportError) as pool:
         result = checker._try_initialize_processpool(2, [])
 
-    pool.assert_called_once_with(2, checker._mp_init, initargs=([],))
+    pool.assert_called_once_with(2, checker._mp_init, initargs=([], None))
     assert result is None
 
 

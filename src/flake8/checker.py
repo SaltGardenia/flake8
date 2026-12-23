@@ -7,6 +7,7 @@ import errno
 import logging
 import multiprocessing.pool
 import operator
+import pickle
 import signal
 import tokenize
 from collections.abc import Generator
@@ -61,14 +62,19 @@ def _mp_prefork(
         _mp = None
 
 
-def _mp_init(argv: Sequence[str]) -> None:
+def _mp_init(
+    argv: Sequence[str],
+    state: tuple[Checkers, argparse.Namespace] | None = None,
+) -> None:
     global _mp
 
     # Ensure correct signaling of ^C using multiprocessing.Pool.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
 
     # for `fork` this'll already be set
-    if _mp is None:
+    if state is not None:
+        _mp = state
+    elif _mp is None:
         plugins, options = parse_args(argv)
         _mp = plugins.checkers, options
 
@@ -192,7 +198,9 @@ class Manager:
     def run_parallel(self) -> None:
         """Run the checkers in parallel."""
         with _mp_prefork(self.plugins, self.options):
-            pool = _try_initialize_processpool(self.jobs, self.argv)
+            pool = _try_initialize_processpool(
+                self.jobs, self.argv, (self.plugins, self.options),
+            )
 
         if pool is None:
             self.run_serial()
@@ -547,10 +555,20 @@ class FileChecker:
 def _try_initialize_processpool(
     job_count: int,
     argv: Sequence[str],
+    state: tuple[Checkers, argparse.Namespace] | None = None,
 ) -> multiprocessing.pool.Pool | None:
     """Return a new process pool instance if we are able to create one."""
+    if state is not None:
+        try:
+            pickle.dumps(state)
+        except Exception:  # noqa: BLE001
+            # Some options or locally-defined plugins may not be picklable;
+            # fall back to reparsing argv in the workers.
+            state = None
     try:
-        return multiprocessing.Pool(job_count, _mp_init, initargs=(argv,))
+        return multiprocessing.Pool(
+            job_count, _mp_init, initargs=(argv, state),
+        )
     except OSError as err:
         if err.errno not in SERIAL_RETRY_ERRNOS:
             raise
